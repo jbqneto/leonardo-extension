@@ -1,4 +1,4 @@
-import type { LeonardoPageState } from './leonardo-page-state';
+import type { LeonardoPageState } from "./leonardo-page-state";
 
 /**
  * Leonardo DOM Adapter
@@ -7,12 +7,12 @@ import type { LeonardoPageState } from './leonardo-page-state';
  * Selectors verified by direct interaction on 2026-06-26.
  */
 export class LeonardoDomAdapter {
-  getPageState(): LeonardoPageState {
+  getPageState(collectionName?: string): LeonardoPageState {
     const generateButton = this.findGenerateButton();
 
     return {
       url: window.location.href,
-      isLeonardoDomain: window.location.hostname.includes('leonardo.ai'),
+      isLeonardoDomain: window.location.hostname.includes("leonardo.ai"),
       hasPromptInput: Boolean(this.findPromptInput()),
       hasGenerateButton: Boolean(generateButton),
       isGenerateButtonEnabled: Boolean(generateButton && !generateButton.disabled),
@@ -20,7 +20,36 @@ export class LeonardoDomAdapter {
       hasCaptcha: this.hasCaptcha(),
       hasLoginChallenge: this.hasLoginChallenge(),
       hasInsufficientCreditsWarning: this.hasInsufficientCreditsWarning(),
+      collectionDiagnostics: collectionName ? this.getCollectionDiagnostics(collectionName) : undefined,
     };
+  }
+
+  getCollectionDiagnostics(collectionName: string): LeonardoPageState["collectionDiagnostics"] {
+    const collectionPicker = this.findCollectionPickerTrigger();
+    const etsyFolder = this.findCollectionFolder("etsy");
+    const targetCollection = etsyFolder ? this.findCollectionItemInScope(collectionName, etsyFolder.region) : null;
+    const checkbox = targetCollection ? this.findCollectionCheckbox(targetCollection) : null;
+
+    return {
+      requestedCollectionName: collectionName,
+      hasCollectionPicker: Boolean(collectionPicker),
+      hasEtsyFolder: Boolean(etsyFolder),
+      isEtsyFolderExpanded: Boolean(etsyFolder && this.isCollectionFolderExpanded(etsyFolder)),
+      hasTargetCollection: Boolean(targetCollection),
+      isTargetCollectionChecked: Boolean(checkbox && this.isCheckboxChecked(checkbox)),
+    };
+  }
+
+  private findCollectionPickerTrigger(): HTMLElement | null {
+    return document.querySelector<HTMLElement>("[data-radix-collection-item]");
+  }
+
+  private isCollectionFolderExpanded(folder: { trigger: HTMLElement; region: HTMLElement | null }): boolean {
+    return (
+      folder.trigger.getAttribute("aria-expanded") === "true" ||
+      folder.region?.getAttribute("data-state") === "open" ||
+      !folder.region?.hasAttribute("hidden")
+    );
   }
 
   async submitPrompt(params: {
@@ -29,8 +58,11 @@ export class LeonardoDomAdapter {
     generationTimeoutMs: number;
     aspectRatio?: string;
     autoDownload?: boolean;
+    collectionName?: string;
   }): Promise<void> {
     this.assertSafeToRun();
+    await this.ensurePrivateMode();
+    await this.ensureGenerationCount(3);
     this.fillPrompt(params.prompt);
 
     if (params.negativePrompt) {
@@ -46,10 +78,105 @@ export class LeonardoDomAdapter {
     await this.waitForGenerationStarted(30_000);
     await this.waitForGenerationCompleted(params.generationTimeoutMs);
 
+    if (params.collectionName) {
+      await this.addToEtsyCollection(params.collectionName);
+    }
+
     if (params.autoDownload) {
-      await this.downloadLatestGeneration();
+      await this.downloadLatestGeneration(params.collectionName);
     }
   }
+
+  async ensurePrivateMode(): Promise<void> {
+    const toggle =
+      document.querySelector<HTMLButtonElement>('button[aria-label="Private Mode"][role="switch"]') ??
+      (document.getElementById('generation-settings-Private Mode') as HTMLButtonElement | null);
+
+    if (!toggle) {
+      console.warn('[Leonardo Ext] Private Mode toggle not found.');
+      return;
+    }
+
+    const isChecked =
+      toggle.getAttribute('aria-checked') === 'true' ||
+      toggle.getAttribute('data-state') === 'checked';
+
+    if (!isChecked) {
+      toggle.click();
+      await this.delay(400);
+      console.info('[Leonardo Ext] Private Mode activated.');
+    }
+  }
+
+  async ensureGenerationCount(count: number = 3): Promise<void> {
+    const countButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('button[aria-pressed]'))
+      .filter((button) => ['1', '2', '3', '4'].includes(button.textContent?.trim() ?? ''));
+
+    const targetBtn = countButtons.find((button) => button.textContent?.trim() === String(count));
+    if (!targetBtn) {
+      console.warn(`[Leonardo Ext] Generation count button "${count}" not found.`);
+      return;
+    }
+
+    if (targetBtn.getAttribute('aria-pressed') !== 'true') {
+      targetBtn.click();
+      await this.delay(400);
+    }
+  }
+
+  async addToEtsyCollection(collectionName: string): Promise<void> {
+    console.info("[Leonardo Ext] Selecting collection in Etsy folder.", { collectionName });
+    const collectionBtn = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find((button) =>
+      button.textContent?.includes("Add to Collection")
+    );
+
+    if (collectionBtn) {
+      const region = collectionBtn.closest("[id]")?.nextElementSibling ?? collectionBtn.parentElement?.nextElementSibling;
+      const isExpanded =
+        collectionBtn.getAttribute("aria-expanded") === "true" ||
+        region?.getAttribute("data-state") === "open";
+
+      if (!isExpanded) {
+        collectionBtn.click();
+        await this.delay(600);
+      }
+    }
+
+    const etsyFolder = this.findCollectionFolder("etsy");
+    if (!etsyFolder) {
+      console.error("[Leonardo Ext] Etsy folder not found in the collection picker.", { collectionName });
+      throw new Error("Etsy folder not found in the collection picker.");
+    }
+
+    await this.expandCollectionFolder(etsyFolder);
+    console.info("[Leonardo Ext] Etsy folder expanded.");
+
+    const existingCollection = this.findCollectionItemInScope(collectionName, etsyFolder.region);
+    if (!existingCollection) {
+      console.error("[Leonardo Ext] Target collection not found inside Etsy folder.", { collectionName });
+      throw new Error("Collection " + String.fromCharCode(34) + collectionName + String.fromCharCode(34) + " was not found inside the Etsy folder. Create it manually in Leonardo.ai, then retry.");
+    }
+
+    const checkbox = this.findCollectionCheckbox(existingCollection);
+    if (!checkbox) {
+      console.error("[Leonardo Ext] Checkbox not found for target collection.", { collectionName });
+      throw new Error("Checkbox for collection " + String.fromCharCode(34) + collectionName + String.fromCharCode(34) + " was not found.");
+    }
+
+    if (!this.isCheckboxChecked(checkbox)) {
+      this.clickElement(checkbox);
+      await this.delay(400);
+    }
+
+    await this.waitUntil(
+      () => this.isCheckboxChecked(checkbox),
+      5_000,
+      "Could not select collection " + String.fromCharCode(34) + collectionName + String.fromCharCode(34) + " inside the Etsy folder."
+    );
+
+    console.info("[Leonardo Ext] Target collection selected.", { collectionName });
+  }
+
 
   private assertSafeToRun(): void {
     const state = this.getPageState();
@@ -197,7 +324,12 @@ export class LeonardoDomAdapter {
     );
   }
 
-  async downloadLatestGeneration(): Promise<void> {
+  async downloadLatestGeneration(zipName?: string): Promise<void> {
+    if (zipName) {
+      await chrome.runtime.sendMessage({ type: 'SET_DOWNLOAD_NAME', name: zipName });
+      await this.delay(100);
+    }
+
     const generationItem = await this.waitForLatestGenerationItem(30_000);
 
     this.scrollIntoViewIfNeeded(generationItem);
@@ -445,6 +577,99 @@ export class LeonardoDomAdapter {
     this.scrollIntoViewIfNeeded(element);
     this.hoverElement(element);
     element.click();
+  }
+
+  private findCollectionFolder(folderName: string): { trigger: HTMLElement; region: HTMLElement | null } | null {
+    const normalizedFolderName = this.normalizeText(folderName);
+    const items = Array.from(document.querySelectorAll<HTMLElement>("[data-radix-collection-item]"));
+
+    for (const item of items) {
+      const label = this.getCollectionLabel(item);
+      if (this.normalizeText(label) !== normalizedFolderName) {
+        continue;
+      }
+
+      const trigger = this.getCollectionTrigger(item);
+      const region = this.getCollectionRegion(item);
+      if (trigger) {
+        return { trigger, region };
+      }
+    }
+
+    return null;
+  }
+
+  private async expandCollectionFolder(folder: { trigger: HTMLElement; region: HTMLElement | null }): Promise<void> {
+    const isExpanded = folder.trigger.getAttribute("aria-expanded") === "true";
+    if (isExpanded) {
+      return;
+    }
+
+    this.clickElement(folder.trigger);
+    await this.waitUntil(
+      () => folder.trigger.getAttribute("aria-expanded") === "true",
+      3000,
+      "Etsy folder did not expand."
+    );
+
+    if (folder.region) {
+      await this.waitUntil(
+        () => folder.region?.getAttribute("data-state") === "open" || !folder.region?.hasAttribute("hidden"),
+        3000,
+        "Etsy folder content did not become visible."
+      );
+    }
+  }
+
+  private findCollectionItemInScope(collectionName: string, scope: ParentNode | null): HTMLElement | null {
+    const normalizedCollectionName = this.normalizeText(collectionName);
+    const items = Array.from((scope ?? document).querySelectorAll<HTMLElement>("[data-radix-collection-item]"));
+
+    return (
+      items.find((item) => this.normalizeText(this.getCollectionLabel(item)) === normalizedCollectionName) ??
+      null
+    );
+  }
+
+  private findCollectionCheckbox(item: HTMLElement): HTMLElement | null {
+    return (
+      item.querySelector<HTMLElement>("button[role=checkbox]") ??
+      item.querySelector<HTMLElement>("input[type=checkbox]")
+    );
+  }
+
+  private isCheckboxChecked(element: HTMLElement): boolean {
+    if (element.tagName === "INPUT") {
+      return (element as HTMLInputElement).checked;
+    }
+
+    return (
+      element.getAttribute("aria-checked") === "true" ||
+      element.getAttribute("data-state") === "checked" ||
+      element.querySelector("[data-slot=checkbox-indicator]") !== null
+    );
+  }
+
+  private getCollectionLabel(item: HTMLElement): string {
+    return item.querySelector("p")?.textContent?.trim() ?? item.textContent?.trim() ?? "";
+  }
+
+  private getCollectionTrigger(item: HTMLElement): HTMLElement | null {
+    return item.querySelector<HTMLElement>("[role=group]") ?? item;
+  }
+
+  private getCollectionRegion(item: HTMLElement): HTMLElement | null {
+    const controlsId = item.getAttribute("aria-controls");
+    if (controlsId) {
+      return document.getElementById(controlsId);
+    }
+
+    const sibling = item.nextElementSibling;
+    return sibling?.getAttribute("role") === "region" ? (sibling as HTMLElement) : null;
+  }
+
+  private normalizeText(value: string): string {
+    return value.replace(/\s+/g, " ").trim().toLowerCase();
   }
 
   private findButtonByText(text: string): HTMLButtonElement | null {

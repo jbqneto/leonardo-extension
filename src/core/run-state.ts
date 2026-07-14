@@ -14,6 +14,7 @@ export interface RunState {
   generationTimeoutMs: number;
   negativePrompt?: string;
   autoDownload?: boolean;
+  collectionName?: string;
   queue: PromptQueueItem[];
   lastError?: string;
 }
@@ -39,6 +40,7 @@ export function createRunState(params: {
   generationTimeoutMs: number;
   negativePrompt?: string;
   autoDownload?: boolean;
+  collectionName?: string;
 }): RunState {
   const now = new Date().toISOString();
 
@@ -55,6 +57,7 @@ export function createRunState(params: {
     generationTimeoutMs: params.generationTimeoutMs,
     negativePrompt: params.negativePrompt,
     autoDownload: params.autoDownload,
+    collectionName: params.collectionName,
     queue: params.queue,
   };
 }

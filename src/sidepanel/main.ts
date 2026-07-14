@@ -14,6 +14,7 @@ const fileInputArea = document.querySelector<HTMLElement>('#fileInputArea');
 const pasteInputArea = document.querySelector<HTMLElement>('#pasteInputArea');
 const postDelayInput = document.querySelector<HTMLInputElement>('#postDelay');
 const timeoutInput = document.querySelector<HTMLInputElement>('#timeout');
+const collectionNameInput = document.querySelector<HTMLInputElement>('#collectionName');
 const negativePromptInput = document.querySelector<HTMLTextAreaElement>('#negativePrompt');
 const autoDownloadInput = document.querySelector<HTMLInputElement>('#autoDownload');
 
@@ -72,9 +73,42 @@ detailsToggle?.addEventListener('click', () => {
   }
 });
 
-function writeLog(message: string): void {
+function setStatusSummary(message: string, status?: RunState['status'] | 'warning' | 'success' | 'info'): void {
+  if (!statusSummary) return;
+  statusSummary.textContent = message;
+
+  if (status) {
+    statusSummary.dataset.status = status;
+    return;
+  }
+
+  delete statusSummary.dataset.status;
+}
+
+function formatLogData(data: unknown): string {
+  if (data === undefined) return '';
+  if (typeof data === 'string') return ` ${data}`;
+
+  try {
+    return ` ${JSON.stringify(data, null, 2)}`;
+  } catch {
+    return ' [unserializable data]';
+  }
+}
+
+function writeLog(message: string, data?: unknown): void {
   if (!logOutput) return;
-  logOutput.textContent += `${new Date().toISOString()} - ${message}\n`;
+  logOutput.textContent += `${new Date().toISOString()} - ${message}${formatLogData(data)}\n`;
+  logOutput.scrollTop = logOutput.scrollHeight;
+}
+
+function getCollectionNameOrThrow(): string {
+  const collectionName = collectionNameInput?.value.trim();
+  if (!collectionName) {
+    throw new Error('Fill in the collection name before running the batch.');
+  }
+
+  return collectionName;
 }
 
 async function getPrompts(): Promise<string[]> {
@@ -170,10 +204,7 @@ function updateButtons(state: RunState): void {
 }
 
 function onStateChanged(state: RunState): void {
-  if (statusSummary) {
-    statusSummary.textContent = buildStatusSummary(state);
-    statusSummary.dataset.status = state.status;
-  }
+  setStatusSummary(buildStatusSummary(state), state.status);
   if (statusOutput) {
     statusOutput.textContent = JSON.stringify(state, null, 2);
   }
@@ -185,10 +216,7 @@ async function handleDryRun(): Promise<void> {
   try {
     currentPrompts = await getPrompts();
     renderPreview(currentPrompts);
-    if (statusSummary) {
-      statusSummary.textContent = `Dry run - ${currentPrompts.length} valid prompt${currentPrompts.length === 1 ? '' : 's'} found`;
-      delete statusSummary.dataset.status;
-    }
+    setStatusSummary(`Dry run - ${currentPrompts.length} valid prompt${currentPrompts.length === 1 ? '' : 's'} found`);
     if (statusOutput) {
       statusOutput.textContent = JSON.stringify(
         { mode: 'dry-run', validPrompts: currentPrompts.length, previewCount: Math.min(currentPrompts.length, 5) },
@@ -198,16 +226,45 @@ async function handleDryRun(): Promise<void> {
     }
   } catch (error) {
     const msg = error instanceof Error ? error.message : 'Unknown dry-run error.';
-    if (statusSummary) {
-      statusSummary.textContent = msg;
-      statusSummary.dataset.status = 'error';
-    }
+    setStatusSummary(msg, 'error');
   }
 }
 
 async function handleDiagnostics(): Promise<void> {
-  const response = await sendMessageToActiveLeonardoTab({ type: 'DIAGNOSE_PAGE' });
-  if (statusOutput) statusOutput.textContent = JSON.stringify(response, null, 2);
+  try {
+    const collectionName = getCollectionNameOrThrow();
+    writeLog('Diagnostics requested', { collectionName });
+
+    const response = await sendMessageToActiveLeonardoTab({
+      type: 'DIAGNOSE_PAGE',
+      payload: { collectionName }
+    });
+
+    if (statusOutput) statusOutput.textContent = JSON.stringify(response, null, 2);
+
+    if (!response.ok || !('pageState' in response)) {
+      const msg = response.ok ? 'Diagnostics response missing page state.' : response.error;
+      setStatusSummary(msg, 'error');
+      writeLog('Diagnostics failed', { collectionName, error: msg, details: response.ok ? undefined : response.details });
+      return;
+    }
+
+    const diagnostics = response.pageState.collectionDiagnostics;
+    const targetLabel = `Etsy/${collectionName}`;
+
+    if (diagnostics?.hasCollectionPicker && diagnostics.hasEtsyFolder && diagnostics.hasTargetCollection) {
+      setStatusSummary(`Diagnostics OK for ${targetLabel}`, 'success');
+      writeLog('Diagnostics confirmed collection target', { collectionName, diagnostics });
+    } else {
+      setStatusSummary(`Diagnostics could not verify ${targetLabel}`, 'warning');
+      writeLog('Diagnostics missing collection target', { collectionName, diagnostics });
+    }
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : 'Unknown diagnostics error.';
+    setStatusSummary(msg, 'error');
+    writeLog('Diagnostics failed', { error: msg });
+  }
+
   if (!detailsVisible) {
     detailsVisible = true;
     statusDetails?.classList.remove('hidden');
@@ -217,6 +274,49 @@ async function handleDiagnostics(): Promise<void> {
 
 async function handleStart(): Promise<void> {
   try {
+    const collectionName = getCollectionNameOrThrow();
+    writeLog('Run preparation started', { collectionName });
+
+    const diagnosticsResponse = await sendMessageToActiveLeonardoTab({
+      type: 'DIAGNOSE_PAGE',
+      payload: { collectionName }
+    });
+
+    if (!diagnosticsResponse.ok || !('pageState' in diagnosticsResponse)) {
+      const msg = diagnosticsResponse.ok ? 'Diagnostics response missing page state.' : diagnosticsResponse.error;
+      setStatusSummary(msg, 'error');
+      writeLog('Run blocked by diagnostics', {
+        collectionName,
+        error: msg,
+        details: diagnosticsResponse.ok ? undefined : diagnosticsResponse.details
+      });
+      throw new Error(msg);
+    }
+
+    const diagnostics = diagnosticsResponse.pageState.collectionDiagnostics;
+    writeLog('Diagnostics completed', { collectionName, diagnostics });
+
+    if (!diagnostics?.hasCollectionPicker) {
+      const msg = 'The Leonardo.ai collection picker was not found. Open the collection picker before starting.';
+      setStatusSummary(msg, 'error');
+      writeLog('Run blocked by diagnostics', { collectionName, diagnostics, error: msg });
+      throw new Error(msg);
+    }
+
+    if (!diagnostics.hasEtsyFolder) {
+      const msg = 'The Etsy folder was not found in Leonardo.ai. Create or open the Etsy folder before starting.';
+      setStatusSummary(msg, 'error');
+      writeLog('Run blocked by diagnostics', { collectionName, diagnostics, error: msg });
+      throw new Error(msg);
+    }
+
+    if (!diagnostics.hasTargetCollection) {
+      const msg = `The collection Etsy/${collectionName} was not found. Make sure the extension field matches the existing collection name exactly.`;
+      setStatusSummary(msg, 'error');
+      writeLog('Run blocked by diagnostics', { collectionName, diagnostics, error: msg });
+      throw new Error(msg);
+    }
+
     if (currentPrompts.length === 0) {
       currentPrompts = await getPrompts();
       renderPreview(currentPrompts);
@@ -233,17 +333,23 @@ async function handleStart(): Promise<void> {
       postGenerationDelayMs,
       generationTimeoutMs,
       negativePrompt,
-      autoDownload
+      autoDownload,
+      collectionName
     });
 
     currentRunner = new PromptRunner({ onStateChanged, onLog: writeLog });
+    writeLog('Run starting', {
+      collectionName,
+      promptCount: currentPrompts.length,
+      postGenerationDelayMs,
+      generationTimeoutMs,
+      autoDownload
+    });
     await currentRunner.run(runState);
   } catch (error) {
     const msg = error instanceof Error ? error.message : 'Unknown run error.';
-    if (statusSummary) {
-      statusSummary.textContent = `Error: ${msg}`;
-      statusSummary.dataset.status = 'error';
-    }
+    setStatusSummary(`Error: ${msg}`, 'error');
+    writeLog('Run failed', { error: msg });
     if (dryRunButton) dryRunButton.disabled = false;
     if (startButton) startButton.disabled = false;
     if (pauseButton) {

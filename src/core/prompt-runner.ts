@@ -6,7 +6,7 @@ import { saveRunState } from './run-state';
 
 export interface PromptRunnerEvents {
   onStateChanged: (state: RunState) => void;
-  onLog: (message: string) => void;
+  onLog: (message: string, data?: unknown) => void;
 }
 
 export class PromptRunner {
@@ -29,6 +29,7 @@ export class PromptRunner {
 
   async run(runState: RunState): Promise<RunState> {
     runState.status = 'running';
+    this.events.onLog('Run started', { totalPrompts: runState.totalPrompts, collectionName: runState.collectionName ?? null, autoDownload: Boolean(runState.autoDownload), postGenerationDelayMs: runState.postGenerationDelayMs, generationTimeoutMs: runState.generationTimeoutMs });
     await this.persist(runState);
 
     for (let index = runState.currentIndex; index < runState.queue.length; index += 1) {
@@ -53,8 +54,7 @@ export class PromptRunner {
       item.status = 'running';
       runState.currentIndex = index;
       await this.persist(runState);
-
-      this.events.onLog(`Submitting prompt ${index + 1}/${runState.totalPrompts}`);
+      this.events.onLog('Submitting prompt', { index: index + 1, total: runState.totalPrompts, collectionName: runState.collectionName ?? null, aspectRatio: item.aspectRatio ?? null, autoDownload: Boolean(runState.autoDownload) });
 
       const response = await sendMessageToActiveLeonardoTab({
         type: 'SUBMIT_PROMPT',
@@ -64,6 +64,7 @@ export class PromptRunner {
           negativePrompt: runState.negativePrompt,
           aspectRatio: item.aspectRatio,
           autoDownload: runState.autoDownload,
+          collectionName: runState.collectionName,
         }
       });
 
@@ -72,6 +73,7 @@ export class PromptRunner {
         item.error = response.error;
         runState.failedPrompts += 1;
         runState.status = 'error';
+        this.events.onLog('Prompt failed', { index: index + 1, total: runState.totalPrompts, error: response.error, collectionName: runState.collectionName ?? null });
         runState.lastError = response.error;
         await this.persist(runState);
         throw new Error(response.error);
@@ -81,17 +83,20 @@ export class PromptRunner {
       runState.completedPrompts += 1;
       runState.currentIndex = index + 1;
       await this.persist(runState);
-
       if (runState.autoDownload) {
-        this.events.onLog('Generation completed. Download requested via Leonardo UI.');
+        this.events.onLog('Generation completed', { index: index + 1, total: runState.totalPrompts, downloadRequested: true });
+      } else {
+        this.events.onLog('Generation completed', { index: index + 1, total: runState.totalPrompts, downloadRequested: false });
       }
 
-      this.events.onLog(`Generation completed. Waiting ${runState.postGenerationDelayMs}ms before next prompt.`);
+      this.events.onLog('Waiting before next prompt', { delayMs: runState.postGenerationDelayMs, nextIndex: index + 2, total: runState.totalPrompts });
+
       await delay(runState.postGenerationDelayMs);
     }
 
     runState.status = 'completed';
     await this.persist(runState);
+    this.events.onLog('Run completed', { totalPrompts: runState.totalPrompts, completedPrompts: runState.completedPrompts, failedPrompts: runState.failedPrompts, collectionName: runState.collectionName ?? null });
     logger.info('Run completed.', runState);
     return runState;
   }

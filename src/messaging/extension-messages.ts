@@ -3,7 +3,8 @@ export type ExtensionMessage =
   | DiagnosePageMessage
   | SubmitPromptMessage
   | PauseRunMessage
-  | StopRunMessage;
+  | StopRunMessage
+  | SetDownloadNameMessage;
 
 export interface PingMessage {
   type: 'PING';
@@ -11,6 +12,9 @@ export interface PingMessage {
 
 export interface DiagnosePageMessage {
   type: 'DIAGNOSE_PAGE';
+  payload?: {
+    collectionName?: string;
+  };
 }
 
 export interface SubmitPromptMessage {
@@ -21,6 +25,7 @@ export interface SubmitPromptMessage {
     generationTimeoutMs: number;
     aspectRatio?: string;
     autoDownload?: boolean;
+    collectionName?: string;
   };
 }
 
@@ -30,6 +35,11 @@ export interface PauseRunMessage {
 
 export interface StopRunMessage {
   type: 'STOP_RUN';
+}
+
+export interface SetDownloadNameMessage {
+  type: 'SET_DOWNLOAD_NAME';
+  name: string;
 }
 
 export type ExtensionResponse =
@@ -60,5 +70,13 @@ export interface PageDiagnosticsResponse {
     hasCaptcha: boolean;
     hasLoginChallenge: boolean;
     hasInsufficientCreditsWarning: boolean;
+    collectionDiagnostics?: {
+      requestedCollectionName?: string;
+      hasCollectionPicker: boolean;
+      hasEtsyFolder: boolean;
+      isEtsyFolderExpanded: boolean;
+      hasTargetCollection: boolean;
+      isTargetCollectionChecked: boolean;
+    };
   };
 }

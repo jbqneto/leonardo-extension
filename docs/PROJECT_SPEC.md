@@ -18,7 +18,7 @@ The extension must not:
 - bypass paid limits
 - hide automation from platform protections
 - scrape private platform data
-- download or upscale images in V1
+- upscale images in V1
 
 ## User workflow
 
@@ -60,7 +60,7 @@ for each pending prompt:
 
 ## V2 candidates
 
-- download generated images
+- download generated images via an explicit opt-in flow
 - upscale flow
 - batch reports
 - prompt quality scoring

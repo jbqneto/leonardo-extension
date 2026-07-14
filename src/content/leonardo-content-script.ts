@@ -33,12 +33,19 @@ async function handleMessage(message: ExtensionMessage): Promise<ExtensionRespon
       return { ok: true, message: 'pong' };
 
     case 'DIAGNOSE_PAGE':
+      contentLogger.info('Diagnostics requested.', { collectionName: message.payload?.collectionName ?? null });
       return {
         ok: true,
-        pageState: adapter.getPageState()
+        pageState: adapter.getPageState(message.payload?.collectionName)
       };
 
     case 'SUBMIT_PROMPT':
+      contentLogger.info('Submitting prompt to Leonardo.', {
+        promptLength: message.payload.prompt.length,
+        collectionName: message.payload.collectionName ?? null,
+        aspectRatio: message.payload.aspectRatio ?? null,
+        autoDownload: Boolean(message.payload.autoDownload)
+      });
       await adapter.submitPrompt(message.payload);
       return { ok: true, message: 'Prompt submitted and generation completed.' };
 

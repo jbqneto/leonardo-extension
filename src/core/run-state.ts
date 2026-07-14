@@ -12,12 +12,17 @@ export interface RunState {
   failedPrompts: number;
   postGenerationDelayMs: number;
   generationTimeoutMs: number;
+  maxRetries: number;
+  retryDelayMs: number;
   negativePrompt?: string;
   autoDownload?: boolean;
   collectionName?: string;
   queue: PromptQueueItem[];
   lastError?: string;
 }
+
+const DEFAULT_MAX_RETRIES = 2;
+const DEFAULT_RETRY_DELAY_MS = 5_000;
 
 const STORAGE_KEY = 'leonardoPromptRunner.runState';
 
@@ -38,6 +43,8 @@ export function createRunState(params: {
   queue: PromptQueueItem[];
   postGenerationDelayMs: number;
   generationTimeoutMs: number;
+  maxRetries?: number;
+  retryDelayMs?: number;
   negativePrompt?: string;
   autoDownload?: boolean;
   collectionName?: string;
@@ -55,6 +62,8 @@ export function createRunState(params: {
     failedPrompts: 0,
     postGenerationDelayMs: params.postGenerationDelayMs,
     generationTimeoutMs: params.generationTimeoutMs,
+    maxRetries: params.maxRetries ?? DEFAULT_MAX_RETRIES,
+    retryDelayMs: params.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS,
     negativePrompt: params.negativePrompt,
     autoDownload: params.autoDownload,
     collectionName: params.collectionName,

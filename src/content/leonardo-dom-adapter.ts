@@ -74,6 +74,7 @@ export class LeonardoDomAdapter {
     }
 
     await this.waitForGenerateButtonEnabled(10_000);
+    const previousGenerationId = this.getLatestGenerationId();
     this.clickGenerate();
     await this.waitForGenerationStarted(30_000);
     await this.waitForGenerationCompleted(params.generationTimeoutMs);
@@ -83,7 +84,7 @@ export class LeonardoDomAdapter {
     }
 
     if (params.autoDownload) {
-      await this.downloadLatestGeneration(params.collectionName);
+      await this.downloadLatestGeneration(params.collectionName, previousGenerationId);
     }
   }
 
@@ -126,9 +127,7 @@ export class LeonardoDomAdapter {
 
   async addToEtsyCollection(collectionName: string): Promise<void> {
     console.info("[Leonardo Ext] Selecting collection in Etsy folder.", { collectionName });
-    const collectionBtn = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find((button) =>
-      button.textContent?.includes("Add to Collection")
-    );
+    const collectionBtn = this.findAddToCollectionTrigger();
 
     if (collectionBtn) {
       const region = collectionBtn.closest("[id]")?.nextElementSibling ?? collectionBtn.parentElement?.nextElementSibling;
@@ -324,13 +323,19 @@ export class LeonardoDomAdapter {
     );
   }
 
-  async downloadLatestGeneration(zipName?: string): Promise<void> {
+  async downloadLatestGeneration(zipName?: string, previousGenerationId?: string | null): Promise<void> {
     if (zipName) {
       await chrome.runtime.sendMessage({ type: 'SET_DOWNLOAD_NAME', name: zipName });
       await this.delay(100);
     }
 
     const generationItem = await this.waitForLatestGenerationItem(30_000);
+
+    if (previousGenerationId && this.getGenerationItemId(generationItem) === previousGenerationId) {
+      throw new Error(
+        'Could not confirm a new generation appeared after Generate. Refusing to download a possibly stale asset.'
+      );
+    }
 
     this.scrollIntoViewIfNeeded(generationItem);
     await this.delay(500);
@@ -451,6 +456,15 @@ export class LeonardoDomAdapter {
       text.includes('out of credits') ||
       text.includes('upgrade your plan')
     );
+  }
+
+  private getGenerationItemId(item: HTMLElement): string | null {
+    return item.getAttribute('data-testid');
+  }
+
+  private getLatestGenerationId(): string | null {
+    const item = this.findLatestGenerationItem();
+    return item ? this.getGenerationItemId(item) : null;
   }
 
   private findLatestGenerationItem(): HTMLElement | null {
@@ -579,6 +593,21 @@ export class LeonardoDomAdapter {
     element.click();
   }
 
+  private findAddToCollectionTrigger(): HTMLButtonElement | null {
+    const byText = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find((button) =>
+      button.textContent?.includes('Add to Collection')
+    );
+    if (byText) {
+      return byText;
+    }
+
+    return (
+      Array.from(document.querySelectorAll<HTMLButtonElement>('button[aria-label]')).find((button) =>
+        (button.getAttribute('aria-label') ?? '').toLowerCase().includes('collection')
+      ) ?? null
+    );
+  }
+
   private findCollectionFolder(folderName: string): { trigger: HTMLElement; region: HTMLElement | null } | null {
     const normalizedFolderName = this.normalizeText(folderName);
     const items = Array.from(document.querySelectorAll<HTMLElement>("[data-radix-collection-item]"));
@@ -596,7 +625,22 @@ export class LeonardoDomAdapter {
       }
     }
 
-    return null;
+    return this.findCollectionFolderByHeading(folderName);
+  }
+
+  private findCollectionFolderByHeading(folderName: string): { trigger: HTMLElement; region: HTMLElement | null } | null {
+    const normalizedFolderName = this.normalizeText(folderName);
+    const headings = Array.from(document.querySelectorAll<HTMLElement>('h2, h3, [role="heading"]'));
+
+    const heading = headings.find((el) => this.normalizeText(el.textContent ?? '') === normalizedFolderName);
+    if (!heading) {
+      return null;
+    }
+
+    const trigger = heading.closest<HTMLElement>('button, [role="button"], [aria-expanded]') ?? heading;
+    const region = this.getCollectionRegion(trigger);
+
+    return { trigger, region };
   }
 
   private async expandCollectionFolder(folder: { trigger: HTMLElement; region: HTMLElement | null }): Promise<void> {

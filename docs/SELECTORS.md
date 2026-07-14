@@ -14,8 +14,8 @@ All selectors are isolated in `src/content/leonardo-dom-adapter.ts`.
 | Generation completed indicator | VERIFIED | Generate button `disabled` removed | Button re-enabled and loading spinner disappears. Image appears below. |
 | Private Mode toggle | VERIFIED | `button[aria-label="Private Mode"][role="switch"]` | `data-state="checked"` or `aria-checked="true"` means enabled. |
 | Generation count buttons | VERIFIED | `button[aria-pressed]` | Filter by text `1`, `2`, `3`, `4`; button `3` is the default target. |
-| Add to Collection accordion | OBSERVED | `button` containing `Add to Collection` | Expands the collection picker region. |
-| Etsy folder heading | OBSERVED | `h2`, `h3`, or `[role="heading"]` with text `etsy` | Folder root used for collection nesting. |
+| Add to Collection accordion | OBSERVED | `button` containing `Add to Collection`, fallback `button[aria-label]` containing `collection` | Expands the collection picker region. Fallback used only if the text match fails. |
+| Etsy folder heading | OBSERVED | `[data-radix-collection-item]` matching text `etsy`, fallback `h2`/`h3`/`[role="heading"]` with text `etsy` | Folder root used for collection nesting. The heading fallback covers layouts where the radix collection item structure changes. |
 | New collection button | OBSERVED | `button` with text `New` inside the Etsy folder region | Used to create a new collection under `etsy`. |
 | Download button | OBSERVED | `button` containing text `Download` | Opens the download flow for generated assets. |
 | Login challenge | INFERRED | URL contains `/auth/`, `/login`, `/sign-in` OR `input[type="password"]` visible | Extension must stop if detected. |
@@ -57,11 +57,13 @@ The generation count buttons expose `aria-pressed`. Use the button whose textCon
 
 ### Add to Collection
 
-The collection accordion can be expanded with the `Add to Collection` button. Inside it, the `etsy` folder heading can be expanded to reach nested collections and the `New` button.
+The collection accordion can be expanded with the `Add to Collection` button. Inside it, the `etsy` folder heading can be expanded to reach nested collections and the `New` button. If the button text match fails (`findAddToCollectionTrigger`), the adapter falls back to a button with an `aria-label` containing "collection". If the `[data-radix-collection-item]` folder lookup fails (`findCollectionFolder`), the adapter falls back to matching a heading (`h2`/`h3`/`[role="heading"]`) with text `etsy` and uses the closest clickable ancestor as the trigger (`findCollectionFolderByHeading`).
 
 ### Download
 
 The post-generation download flow may expose a `Download` button or a `Download All` action. If the direct button is hidden, hover or menu expansion may be required.
+
+Before downloading, the adapter records the `data-testid` of the generation list item that was most recent right before clicking Generate (`getLatestGenerationId`). After generation completes, `downloadLatestGeneration` re-reads the most recent item and refuses to download if its id did not change — this means no new generation was detected, and downloading would risk grabbing a stale asset. This follows the safety rule below: stop instead of guessing.
 
 ### Generation Timing
 
@@ -83,6 +85,10 @@ Full URL template:
 ```txt
 https://app.leonardo.ai/generate?model=auto-preset&aspectRatio=2:3&mode=quality&quantity=1&negativePromptEnabled=true
 ```
+
+### Retry policy
+
+`PromptRunner` retries a failed `SUBMIT_PROMPT` message up to `RunState.maxRetries` times (default 2), waiting `RunState.retryDelayMs` (default 5000ms) between attempts, before marking the prompt `failed` and stopping the run. This only adds resilience to transient failures — it does not change the existing behavior of stopping the whole run once retries are exhausted.
 
 ## Safety rule
 

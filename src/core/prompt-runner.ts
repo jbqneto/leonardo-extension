@@ -29,7 +29,7 @@ export class PromptRunner {
 
   async run(runState: RunState): Promise<RunState> {
     runState.status = 'running';
-    this.events.onLog('Run started', { totalPrompts: runState.totalPrompts, collectionName: runState.collectionName ?? null, autoDownload: Boolean(runState.autoDownload), postGenerationDelayMs: runState.postGenerationDelayMs, generationTimeoutMs: runState.generationTimeoutMs });
+    this.events.onLog('Run started', { totalPrompts: runState.totalPrompts, collectionName: runState.collectionName ?? null, autoDownload: Boolean(runState.autoDownload), postGenerationDelayMs: runState.postGenerationDelayMs, generationTimeoutMs: runState.generationTimeoutMs, maxRetries: runState.maxRetries, retryDelayMs: runState.retryDelayMs });
     await this.persist(runState);
 
     for (let index = runState.currentIndex; index < runState.queue.length; index += 1) {
@@ -56,7 +56,10 @@ export class PromptRunner {
       await this.persist(runState);
       this.events.onLog('Submitting prompt', { index: index + 1, total: runState.totalPrompts, collectionName: runState.collectionName ?? null, aspectRatio: item.aspectRatio ?? null, autoDownload: Boolean(runState.autoDownload) });
 
-      const response = await sendMessageToActiveLeonardoTab({
+      const maxRetries = runState.maxRetries ?? 0;
+      const retryDelayMs = runState.retryDelayMs ?? 0;
+      let attempt = 0;
+      let response = await sendMessageToActiveLeonardoTab({
         type: 'SUBMIT_PROMPT',
         payload: {
           prompt: item.prompt,
@@ -68,12 +71,30 @@ export class PromptRunner {
         }
       });
 
+      while (!response.ok && attempt < maxRetries) {
+        attempt += 1;
+        this.events.onLog('Retrying prompt after failure', { index: index + 1, total: runState.totalPrompts, attempt, maxRetries, error: response.error });
+        await delay(retryDelayMs);
+
+        response = await sendMessageToActiveLeonardoTab({
+          type: 'SUBMIT_PROMPT',
+          payload: {
+            prompt: item.prompt,
+            generationTimeoutMs: runState.generationTimeoutMs,
+            negativePrompt: runState.negativePrompt,
+            aspectRatio: item.aspectRatio,
+            autoDownload: runState.autoDownload,
+            collectionName: runState.collectionName,
+          }
+        });
+      }
+
       if (!response.ok) {
         item.status = 'failed';
         item.error = response.error;
         runState.failedPrompts += 1;
         runState.status = 'error';
-        this.events.onLog('Prompt failed', { index: index + 1, total: runState.totalPrompts, error: response.error, collectionName: runState.collectionName ?? null });
+        this.events.onLog('Prompt failed after retries', { index: index + 1, total: runState.totalPrompts, attempts: attempt + 1, error: response.error, collectionName: runState.collectionName ?? null });
         runState.lastError = response.error;
         await this.persist(runState);
         throw new Error(response.error);
